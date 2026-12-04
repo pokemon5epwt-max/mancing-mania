@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <title>PokéFishing 5e Background Sync</title>
+</head>
+<body>
+  <script type="module">
+    const META_KEY = "com.pokefishing.obr/state_v3";
+    const SYNC_CHANNEL = "com.pokefishing.obr/sync_v3";
+
+    async function loadObrSdk() {
+      const urls = [
+        "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm",
+        "https://esm.sh/@owlbear-rodeo/sdk@3.1.0"
+      ];
+      for (const url of urls) {
+        try {
+          const mod = await import(url);
+          const sdk = mod.default || mod;
+          if (sdk && typeof sdk.onReady === "function") return sdk;
+        } catch (_) {}
+      }
+      return null;
+    }
+
+    (async () => {
+      const OBR = await loadObrSdk();
+      if (!OBR || !OBR.isAvailable) return;
+
+      OBR.onReady(async () => {
+        const myRole = await OBR.player.getRole();
+        let latestState = null;
+
+        try {
+          const meta = await OBR.room.getMetadata();
+          if (meta && meta[META_KEY]) latestState = meta[META_KEY];
+        } catch (_) {}
+
+        OBR.room.onMetadataChange((meta) => {
+          if (meta && meta[META_KEY]) latestState = meta[META_KEY];
+        });
+
+        OBR.broadcast.onMessage(SYNC_CHANNEL, async (event) => {
+          const msg = event.data;
+          if (!msg) return;
+
+          // Keep showing catch broadcasts even when player has popover closed!
+          if (msg.type === "TOAST_ANNOUNCE" && msg.text) {
+            try {
+              const key = "pokefishing_toast_" + msg.toastId;
+              if (msg.toastId && sessionStorage.getItem(key)) return;
+              if (msg.toastId) sessionStorage.setItem(key, "1");
+              OBR.notification.show(msg.text, msg.variant || "INFO");
+            } catch (_) {}
+          }
+
+          // Keep persisting player catches to OBR room metadata even when GM has popover closed!
+          if (msg.type === "STATE_PATCH" && msg.state) {
+            if (!latestState || (msg.state.rev || 0) >= (latestState.rev || 0)) {
+              latestState = msg.state;
+              if (myRole === "GM") {
+                try {
+                  await OBR.room.setMetadata({ [META_KEY]: latestState });
+                } catch (_) {}
+              }
+            }
+          }
+
+          // Answer sync requests even if GM popover is closed
+          if (msg.type === "REQUEST_SYNC" && myRole === "GM" && latestState) {
+            try {
+              await OBR.broadcast.sendMessage(
+                SYNC_CHANNEL,
+                { type: "FULL_SYNC", state: latestState, live: null, senderClientId: "bg_gm" },
+                { destination: "REMOTE" }
+              );
+            } catch (_) {}
+          }
+        });
+      });
+    })();
+  </script>
+</body>
+</html>
